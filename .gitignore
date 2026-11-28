@@ -10,4 +10,5 @@ build/
 .coverage
 *.db
 gutcheck.yaml
+!space/gutcheck.yaml
 .env
