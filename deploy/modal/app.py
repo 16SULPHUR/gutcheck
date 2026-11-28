@@ -16,6 +16,9 @@ image = (
             "SITE_ORIGINS": "https://gutcheck-blush.vercel.app,https://gutcheck.ankit.ninja",
             "SITE_ORIGIN_REGEX": "https://gutcheck-[a-z0-9-]+-16sulphurs-projects[.]vercel[.]app",
             "PYTHONPATH": "/app",
+            "OMP_NUM_THREADS": "2",
+            "MKL_NUM_THREADS": "2",
+            "TOKENIZERS_PARALLELISM": "false",
         }
     )
     .add_local_dir(SPACE, "/app/space", copy=True)
