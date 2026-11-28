@@ -108,8 +108,6 @@ class Guard:
             return Guard._check_session_call(path, data)
         if len(json.dumps(data.get("state", ""))) > MAX_STATE_CHARS:
             return f"state is limited to {MAX_STATE_CHARS} characters on the public demo"
-        if os.environ.get("DEMO_PACKS_ONLY") == "1" and not data.get("packs"):
-            return "this demo server only answers with question packs"
         questions = data.get("questions") or {}
         if not isinstance(questions, dict) or len(questions) > MAX_QUESTIONS:
             return f"at most {MAX_QUESTIONS} questions per request on the public demo"
