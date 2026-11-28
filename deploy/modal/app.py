@@ -2,7 +2,9 @@ from pathlib import Path
 
 import modal
 
-SPACE = Path(__file__).resolve().parents[2] / "space"
+_here = Path(__file__).resolve()
+# in the container this file sits at /root/app.py, where there is no repo to find
+SPACE = _here.parents[2] / "space" if len(_here.parents) > 2 else Path("/app/space")
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
