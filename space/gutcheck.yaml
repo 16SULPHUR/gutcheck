@@ -1,7 +1,9 @@
 engine:
   device: cpu
   models: []
-  max_loaded: 1
+  max_loaded: 2
 
 store:
   path: null
+  save_state: false
+  redact_inline_questions: true

@@ -54,10 +54,7 @@ def test_preflight(public):
 @pytest.mark.parametrize(
     ("method", "path"),
     [
-        ("post", "/v1/feedback"),
-        ("post", "/v1/calibrate"),
         ("post", "/v1/systemone"),
-        ("get", "/v1/stats"),
         ("get", "/metrics"),
         ("get", "/dashboard"),
         ("get", "/docs"),
@@ -91,3 +88,24 @@ def test_rate_limit(engine):
             for _ in range(5)
         ]
     assert codes == [200, 200, 200, 429, 429]
+
+
+SESSION = "s" * 20
+
+
+@pytest.mark.parametrize("path", ["/v1/feedback", "/v1/calibrate"])
+def test_session_routes_need_a_session(public, path):
+    r = public.post(path, json={"trace_id": "gc_x", "answers": {}})
+    assert r.status_code == 422
+    assert "session" in r.text
+
+
+def test_feedback_takes_no_free_text(public):
+    body = {"trace_id": "gc_x", "session": SESSION, "answers": {}, "note": "hi"}
+    r = public.post("/v1/feedback", json=body)
+    assert r.status_code == 422
+    assert "free text" in r.text
+
+
+def test_stats_route_is_open(public):
+    assert public.get("/v1/stats").status_code == 409

@@ -92,10 +92,13 @@ class DecisionRecord:
     latency_ms: float
     state: Any
     answers: list[AnswerRecord] = field(default_factory=list)
+    session: str | None = None
 
 
 class DecisionStore:
     """Append-only SQLite log of decisions, safe to call from worker threads."""
+
+    supports_sessions = False
 
     def __init__(self, path: str, save_state: bool = True):
         self._save_state = save_state
@@ -263,3 +266,14 @@ class DecisionStore:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+
+def open_store(settings) -> "DecisionStore | None":
+    """The store the settings describe: Postgres if `url` is set, else SQLite, else none."""
+    if settings.url:
+        from gutcheck.store_pg import PostgresStore
+
+        return PostgresStore(settings.url, settings.save_state, settings.max_decisions)
+    if settings.path:
+        return DecisionStore(settings.path, settings.save_state)
+    return None

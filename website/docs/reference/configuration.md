@@ -14,7 +14,11 @@ Settings come from, highest priority first: command-line flags, `GUTCHECK_*` env
 | `policy.act_at` | `0.9` | Minimum answer probability for `act` |
 | `policy.review_at` | `0.6` | Minimum answer probability for `review` |
 | `store.path` | `gutcheck.db` | SQLite decision log. `null` disables it |
+| `store.url` | `null` | Postgres connection string (for example Neon). Takes precedence over `path`. Needs `pip install "gutcheck[postgres]"`. Enables per-session feedback calibration |
 | `store.save_state` | `true` | Keep the input text in the log |
+| `store.redact_inline_questions` | `false` | Log only the type of questions that are not from a pack, not their wording |
+| `store.max_decisions` | `50000` | Postgres only: oldest decisions are deleted beyond this |
+| `calibration.session_min_samples` | `6` | Labels needed before a request's `session` gets its own temperature |
 | `packs.dirs` | `[]` | Extra directories to load packs from |
 | `calibration.min_samples` | `30` | Labels needed before feedback recalibrates a question |
 

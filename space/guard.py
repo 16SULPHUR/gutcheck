@@ -1,4 +1,4 @@
-"""Locks a gutcheck app down for a public demo: three routes, small inputs, per-IP rate limit."""
+"""Locks a gutcheck app down for a public demo: few routes, small inputs, per-IP rate limit."""
 
 import json
 import os
@@ -9,7 +9,16 @@ from collections import defaultdict, deque
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-ALLOWED = {("GET", "/healthz"), ("GET", "/v1/packs"), ("POST", "/v1/decide")}
+ALLOWED = {
+    ("GET", "/healthz"),
+    ("GET", "/v1/packs"),
+    ("GET", "/v1/stats"),
+    ("POST", "/v1/decide"),
+    ("POST", "/v1/feedback"),
+    ("POST", "/v1/calibrate"),
+}
+LIMITED = {"/v1/decide", "/v1/feedback", "/v1/calibrate", "/v1/stats"}
+SESSION = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 MAX_BODY = 16_000
 MAX_STATE_CHARS = 2_000
 MAX_QUESTIONS = 6
@@ -38,10 +47,13 @@ class Guard:
             return await self.app(scope, receive, send)
         if (scope["method"], scope["path"]) not in ALLOWED:
             return await self._reply(send, 404, "not available on the public demo")
-        if scope["path"] != "/v1/decide":
+        if scope["path"] not in LIMITED:
             return await self.app(scope, receive, send)
-        if not self._allow(_client_ip(scope)):
+        key = _client_ip(scope) + (":stats" if scope["path"] == "/v1/stats" else "")
+        if not self._allow(key):
             return await self._reply(send, 429, "rate limit reached, try again in a minute")
+        if scope["path"] == "/v1/stats":
+            return await self.app(scope, receive, send)
         if self.inflight >= MAX_INFLIGHT:
             return await self._reply(send, 503, "the demo is busy, try again shortly")
 
@@ -53,7 +65,7 @@ class Guard:
                 return await self._reply(send, 413, "request too large")
             if not message.get("more_body"):
                 break
-        problem = self._check(body)
+        problem = self._check(scope["path"], body)
         if problem:
             return await self._reply(send, 422, problem)
 
@@ -85,18 +97,32 @@ class Guard:
         return True
 
     @staticmethod
-    def _check(body: bytes) -> str | None:
+    def _check(path: str, body: bytes) -> str | None:
         try:
             data = json.loads(body)
         except ValueError:
             return "body must be JSON"
         if not isinstance(data, dict):
             return "body must be a JSON object"
+        if path != "/v1/decide":
+            return Guard._check_session_call(path, data)
         if len(json.dumps(data.get("state", ""))) > MAX_STATE_CHARS:
             return f"state is limited to {MAX_STATE_CHARS} characters on the public demo"
         questions = data.get("questions") or {}
         if not isinstance(questions, dict) or len(questions) > MAX_QUESTIONS:
             return f"at most {MAX_QUESTIONS} questions per request on the public demo"
+        return None
+
+    @staticmethod
+    def _check_session_call(path: str, data: dict) -> str | None:
+        if not isinstance(data.get("session"), str) or not SESSION.match(data["session"]):
+            return "a valid session is required"
+        if path == "/v1/feedback":
+            if "note" in data or "source" in data:
+                return "free text is not accepted on the public demo"
+            answers = data.get("answers")
+            if not isinstance(answers, dict) or len(answers) > MAX_QUESTIONS:
+                return f"at most {MAX_QUESTIONS} answers per request on the public demo"
         return None
 
     @staticmethod

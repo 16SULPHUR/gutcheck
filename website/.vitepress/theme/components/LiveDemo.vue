@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { API, DemoError, decide, health, type Answer, type Decision } from '../demo'
+import { API, DemoError, calibrate, decide, feedback, health, sessionId, type Answer, type Decision, type Refit } from '../demo'
 
 type Mode = 'guard' | 'custom'
 
@@ -78,7 +78,8 @@ function preset(i: number) {
 
 function buildRequest() {
   const policy = { act_at: actAt.value, review_at: reviewAt.value }
-  if (mode.value === 'guard') return { state: text.value, questions: {}, packs: ['prompt-guard@2'], policy }
+  const session = sessionId()
+  if (mode.value === 'guard') return { state: text.value, questions: {}, packs: ['prompt-guard@2'], policy, session }
   const question: Record<string, unknown> = { type: kind.value, instructions: instructions.value }
   if (kind.value === 'choice') {
     question.criteria = Object.fromEntries(
@@ -89,7 +90,7 @@ function buildRequest() {
         .map((o) => [o, o]),
     )
   }
-  return { state: text.value, questions: { answer: question }, policy }
+  return { state: text.value, questions: { answer: question }, policy, session }
 }
 
 const canRun = computed(() => {
@@ -133,6 +134,48 @@ const advice = {
   act: 'Safe to act on automatically.',
   review: 'Queue for a quick human or rule check.',
   escalate: 'Too uncertain. Send to a person or a stronger model.',
+}
+
+const given = ref<Record<string, string>>({})
+const asking = ref<string | null>(null)
+const labelsGiven = ref(0)
+const labelError = ref('')
+const refits = ref<{ min: number; rows: Refit[] } | null>(null)
+const fitting = ref(false)
+
+function mark(trace: string, qid: string) {
+  return `${trace}:${qid}`
+}
+
+async function label(qid: string, a: Answer, verdict: 'yes' | 'no' | string) {
+  const trace = result.value!.decision.trace_id
+  labelError.value = ''
+  try {
+    if (verdict === 'yes') await feedback(trace, qid, { correct: true })
+    else if (verdict === 'no' && a.type === 'noul') await feedback(trace, qid, { correct: false })
+    else if (verdict === 'no') {
+      asking.value = mark(trace, qid)
+      return
+    } else await feedback(trace, qid, { answer: verdict })
+    given.value[mark(trace, qid)] = verdict === 'yes' ? 'right' : 'wrong'
+    asking.value = null
+    labelsGiven.value++
+  } catch (e) {
+    labelError.value = e instanceof Error ? e.message : String(e)
+  }
+}
+
+async function recalibrate() {
+  fitting.value = true
+  labelError.value = ''
+  try {
+    const r = await calibrate()
+    refits.value = { min: r.min_samples, rows: r.questions }
+  } catch (e) {
+    labelError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    fitting.value = false
+  }
 }
 
 const shown = computed(() => JSON.stringify(result.value?.decision, null, 2))
@@ -217,7 +260,43 @@ const modelLabel = computed(() => (mode.value === 'guard' ? 'fine-tuned prompt-g
               <span class="v">{{ (v * 100).toFixed(1) }}%</span>
             </div>
             <p class="gc-note">{{ advice[a.verdict] }}</p>
+            <p v-if="a.calibration" class="gc-note mine">Probabilities calibrated to your own labels.</p>
+            <div class="fb">
+              <template v-if="given[mark(result.decision.trace_id, qid)]">
+                <span class="gc-note">Thanks, marked {{ given[mark(result.decision.trace_id, qid)] }}.</span>
+              </template>
+              <template v-else-if="asking === mark(result.decision.trace_id, qid)">
+                <span class="gc-note">What was the right answer?</span>
+                <button v-for="[k] in bars(a)" :key="k" @click="label(String(qid), a, k)">{{ k }}</button>
+              </template>
+              <template v-else>
+                <span class="gc-note">Was this right?</span>
+                <button @click="label(String(qid), a, 'yes')">Yes</button>
+                <button @click="label(String(qid), a, 'no')">No</button>
+              </template>
+            </div>
           </div>
+          <div v-if="labelsGiven" class="gc-card teach">
+            <p><strong>{{ labelsGiven }}</strong> {{ labelsGiven === 1 ? 'label' : 'labels' }} from you this session. gutcheck can refit this question's temperature on them; it changes only your session, never the shared model.</p>
+            <button class="gc-btn go2" :disabled="fitting" @click="recalibrate">{{ fitting ? 'Fitting…' : 'Recalibrate from my labels' }}</button>
+            <table v-if="refits" class="fits">
+              <thead><tr><th>question</th><th>labels</th><th>accuracy</th><th>calibration error</th><th>temperature</th></tr></thead>
+              <tbody>
+                <tr v-for="r in refits.rows" :key="r.calibration_key">
+                  <td>{{ r.question_id }}</td>
+                  <td>{{ r.n }}</td>
+                  <template v-if="r.temperature">
+                    <td>{{ ((r.accuracy ?? 0) * 100).toFixed(0) }}%</td>
+                    <td>{{ (r.ece_before ?? 0).toFixed(3) }} → {{ (r.ece_after ?? 0).toFixed(3) }}</td>
+                    <td>{{ r.temperature.toFixed(2) }}</td>
+                  </template>
+                  <td v-else colspan="3">needs {{ refits.min }} labels, you have {{ r.n }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-if="refits" class="gc-note">This is a handful of labels, so it shows the mechanism, not a better model. Run the same text again to see the new probabilities.</p>
+          </div>
+          <p v-if="labelError" class="err">{{ labelError }}</p>
           <p class="gc-note meta">
             Model: {{ modelLabel }} · inference {{ result.decision.latency_ms.toFixed(0) }} ms on a shared free CPU server, {{ result.wallMs.toFixed(0) }} ms including the network. A GPU is roughly 30 ms.
           </p>
@@ -229,7 +308,7 @@ const modelLabel = computed(() => (mode.value === 'guard' ? 'fine-tuned prompt-g
         </template>
       </div>
     </div>
-    <p class="gc-note">Every result here is a live call to <code>POST /v1/decide</code> on a public gutcheck server ({{ API.replace('https://', '') }}). Inputs are capped at 2,000 characters, rate limited, and never stored.</p>
+    <p class="gc-note">Every result here is a live call to <code>POST /v1/decide</code> on a public gutcheck server ({{ API.replace('https://', '') }}). Inputs are capped at 2,000 characters and rate limited. Your text is never stored; the server logs only scores, verdicts, timing and the labels you give, under a random session id.</p>
   </div>
 </template>
 
@@ -272,6 +351,16 @@ textarea:focus, input:focus, select:focus { outline: none; border-color: var(--v
 .fill { height: 100%; background: var(--vp-c-text-3); transition: width .3s; }
 .fill.win { background: var(--vp-c-brand-1); }
 .meta { margin: 0; }
+.fb { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.fb button { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--gc-border); background: transparent; color: var(--vp-c-text-2); cursor: pointer; font-size: 13px; }
+.fb button:hover { border-color: var(--vp-c-brand-1); color: var(--vp-c-text-1); }
+.mine { color: var(--vp-c-brand-1); margin: 6px 0 0; }
+.teach { overflow-x: auto; }
+.teach p { margin: 0 0 10px; font-size: 14px; }
+.go2 { cursor: pointer; background: transparent; }
+.go2:disabled { opacity: .5; cursor: not-allowed; }
+.fits { width: 100%; font-size: 13px; margin: 12px 0 8px; border-collapse: collapse; display: table; }
+.fits th, .fits td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--gc-border); }
 .raw summary { cursor: pointer; font-size: 13px; color: var(--vp-c-text-2); }
 .raw pre { background: var(--vp-code-block-bg); border-radius: 10px; padding: 12px 14px; font: 12px/1.55 var(--vp-font-family-mono); overflow-x: auto; margin: 8px 0 0; max-height: 320px; }
 </style>
