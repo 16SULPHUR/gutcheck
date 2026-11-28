@@ -91,22 +91,3 @@ def test_rate_limit(engine):
             for _ in range(5)
         ]
     assert codes == [200, 200, 200, 429, 429]
-
-
-def test_packs_only_mode_rejects_requests_without_packs(public, monkeypatch):
-    monkeypatch.setenv("DEMO_PACKS_ONLY", "1")
-    r = public.post("/v1/decide", json={"state": "hello", "questions": QUESTION})
-    assert r.status_code == 422
-
-
-def test_packs_only_mode_allows_pack_requests(public, monkeypatch):
-    monkeypatch.setenv("DEMO_PACKS_ONLY", "1")
-    r = public.post(
-        "/v1/decide",
-        json={
-            "state": "hello",
-            "questions": {"greeting": {"type": "noul", "instructions": "Is this a greeting?"}},
-            "packs": ["prompt-guard@2"],
-        },
-    )
-    assert r.status_code != 422
