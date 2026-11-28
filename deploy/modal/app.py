@@ -2,7 +2,7 @@ from pathlib import Path
 
 import modal
 
-SPACE = Path(__file__).resolve().parents[2] / "space"
+SPACE = Path(__file__).resolve().parents[2] / "space" if modal.is_local() else Path("/app/space")
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
