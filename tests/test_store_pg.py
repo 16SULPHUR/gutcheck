@@ -192,3 +192,10 @@ def test_public_guard_serves_the_loop(engine):
         assert c.post("/v1/calibrate", json={"session": ME, "min_samples": 2}).status_code == 200
         stats = c.get("/v1/stats?hours=24").json()
     assert stats["decisions"] == 1
+
+
+def test_unreachable_database_does_not_stop_decisions(engine):
+    settings = load_settings(store={"url": "postgresql://u:p@127.0.0.1:1/none?connect_timeout=1"})
+    with TestClient(create_app(settings, engine=engine)) as c:
+        assert decide(c)["answers"]["urgent"]["verdict"] == "act"
+        assert c.get("/v1/stats").status_code == 409

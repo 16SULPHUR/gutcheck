@@ -85,7 +85,7 @@ class PostgresStore:
             max_idle=60,
             check=ConnectionPool.check_connection,
             open=True,
-            timeout=15,
+            timeout=8,
         )
         with self._pool.connection() as conn:
             conn.execute(_SCHEMA)

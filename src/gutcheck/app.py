@@ -243,7 +243,13 @@ def create_app(
         nonlocal store, pool
         owns_store = store is None and bool(settings.store.path or settings.store.url)
         if owns_store:
-            store = open_store(settings.store)
+            try:
+                store = open_store(settings.store)
+            except Exception:
+                # a database outage should not take the decision API down with it
+                log.exception("could not open the decision log, running without one")
+                store = None
+                owns_store = False
         if store is not None:
             learned.update(store.temperatures())
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gutcheck-infer")
