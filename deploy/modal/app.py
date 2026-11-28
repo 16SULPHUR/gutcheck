@@ -13,7 +13,7 @@ image = (
         {
             "HF_HOME": "/root/.cache/huggingface",
             "GUTCHECK_CONFIG": "/app/space/gutcheck.yaml",
-            "SITE_ORIGINS": "https://gutcheck-blush.vercel.app",
+            "SITE_ORIGINS": "https://gutcheck-blush.vercel.app,https://gutcheck.ankit.ninja",
             "SITE_ORIGIN_REGEX": "https://gutcheck-[a-z0-9-]+-16sulphurs-projects[.]vercel[.]app",
             "PYTHONPATH": "/app",
         }
