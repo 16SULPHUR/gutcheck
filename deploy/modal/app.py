@@ -1,4 +1,8 @@
+from pathlib import Path
+
 import modal
+
+SPACE = Path(__file__).resolve().parents[2] / "space"
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
@@ -14,7 +18,7 @@ image = (
             "PYTHONPATH": "/app",
         }
     )
-    .add_local_dir("../../space", "/app/space", copy=True)
+    .add_local_dir(SPACE, "/app/space", copy=True)
     .run_commands("cd /app && python -m space.warmup")
 )
 
