@@ -1,0 +1,30 @@
+import modal
+
+image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("git")
+    .pip_install("torch", index_url="https://download.pytorch.org/whl/cpu")
+    .pip_install("httpx", "gutcheck @ git+https://github.com/16SULPHUR/gutcheck@master")
+    .env(
+        {
+            "HF_HOME": "/root/.cache/huggingface",
+            "GUTCHECK_CONFIG": "/app/space/gutcheck.yaml",
+            "SITE_ORIGINS": "https://gutcheck-blush.vercel.app",
+            "SITE_ORIGIN_REGEX": r"^https://gutcheck-[a-z0-9-]+-16sulphurs-projects\.vercel\.app$",
+            "PYTHONPATH": "/app",
+        }
+    )
+    .add_local_dir("../../space", "/app/space", copy=True)
+    .run_commands("cd /app && python -m space.warmup")
+)
+
+app = modal.App("gutcheck-demo", image=image)
+
+
+@app.function(cpu=2, memory=4096, scaledown_window=300, max_containers=2)
+@modal.concurrent(max_inputs=8)
+@modal.asgi_app()
+def web():
+    from space.app import app as asgi
+
+    return asgi
