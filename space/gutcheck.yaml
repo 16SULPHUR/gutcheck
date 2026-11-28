@@ -1,0 +1,7 @@
+engine:
+  device: cpu
+  models: []
+  max_loaded: 1
+
+store:
+  path: null

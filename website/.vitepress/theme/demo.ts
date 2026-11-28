@@ -1,4 +1,4 @@
-export const API = (import.meta.env.VITE_DEMO_API ?? 'https://16sulphur-gutcheck-demo.hf.space').replace(/\/$/, '')
+export const API = (import.meta.env.VITE_DEMO_API ?? 'https://amtics298--gutcheck-demo-web.us-east.modal.run').replace(/\/$/, '')
 
 export type Answer = {
   type: 'noul' | 'choice' | 'score'
