@@ -46,8 +46,14 @@ class StoreSettings(BaseModel):
 
     # SQLite file for the decision log; null disables logging
     path: str | None = "gutcheck.db"
+    # Postgres connection string; takes precedence over `path`
+    url: str | None = None
     # store the request state (the input text) alongside each decision
     save_state: bool = True
+    # keep only the type of questions that are not from a pack, not their wording
+    redact_inline_questions: bool = False
+    # oldest decisions are deleted beyond this many (Postgres only)
+    max_decisions: int = Field(50_000, ge=100)
 
 
 class CalibrationSettings(BaseModel):
@@ -55,6 +61,8 @@ class CalibrationSettings(BaseModel):
 
     # labelled answers a question needs before feedback replaces its temperature
     min_samples: int = Field(30, ge=2)
+    # same, when calibrating from one session's own labels
+    session_min_samples: int = Field(6, ge=2)
 
 
 class PackSettings(BaseModel):

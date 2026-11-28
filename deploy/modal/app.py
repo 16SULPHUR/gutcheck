@@ -8,7 +8,7 @@ image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("git")
     .pip_install("torch", index_url="https://download.pytorch.org/whl/cpu")
-    .pip_install("httpx", "gutcheck @ git+https://github.com/16SULPHUR/gutcheck@master")
+    .pip_install("httpx", "gutcheck[postgres] @ git+https://github.com/16SULPHUR/gutcheck@master")
     .env(
         {
             "HF_HOME": "/root/.cache/huggingface",
@@ -25,7 +25,13 @@ image = (
 app = modal.App("gutcheck-demo", image=image)
 
 
-@app.function(cpu=2, memory=4096, scaledown_window=300, max_containers=2)
+@app.function(
+    cpu=2,
+    memory=4096,
+    scaledown_window=300,
+    max_containers=2,
+    secrets=[modal.Secret.from_name("gutcheck-neon", required_keys=["GUTCHECK_STORE__URL"])],
+)
 @modal.concurrent(max_inputs=8)
 @modal.asgi_app()
 def web():

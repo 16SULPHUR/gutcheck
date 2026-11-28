@@ -60,13 +60,17 @@ class Refit:
     ece_after: float | None = None
 
 
-def recalibrate(store: DecisionStore, min_samples: int) -> dict[str, Refit]:
+def recalibrate(
+    store: DecisionStore, min_samples: int, session: str | None = None
+) -> dict[str, Refit]:
     """Fit a temperature per question from labelled answers and save it to the store.
 
-    Questions with fewer than `min_samples` labels are reported but left unchanged.
+    Questions with fewer than `min_samples` labels are reported but left unchanged. With a
+    `session`, only that session's labels are used and the result applies to that session only.
     """
+    scope = {} if session is None else {"session": session}
     samples: dict[str, list[tuple[list[float], int]]] = defaultdict(list)
-    for key, raw, label in store.labelled():
+    for key, raw, label in store.labelled(**scope):
         samples[key].append((raw, label))
     out: dict[str, Refit] = {}
     fitted: dict[str, tuple[float, int]] = {}
@@ -87,5 +91,5 @@ def recalibrate(store: DecisionStore, min_samples: int) -> dict[str, Refit]:
         )
         fitted[key] = (round(t, 4), len(rows))
     if fitted:
-        store.save_temperatures(fitted)
+        store.save_temperatures(fitted, **scope)
     return out

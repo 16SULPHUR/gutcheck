@@ -24,9 +24,17 @@ from gutcheck.metrics import Metrics
 from gutcheck.packs import Pack, PackError, load_packs
 from gutcheck.packs import resolve as resolve_pack
 from gutcheck.policy import answer_probability, verdict
-from gutcheck.store import AnswerRecord, DecisionRecord, DecisionStore, FeedbackRecord
+from gutcheck.store import (
+    AnswerRecord,
+    DecisionRecord,
+    DecisionStore,
+    FeedbackRecord,
+    open_store,
+)
 
 TRACE_HEADER = "X-Gutcheck-Trace-Id"
+SESSION_PATTERN = r"^[A-Za-z0-9_-]{16,64}$"
+SESSION_CACHE_SECONDS = 10.0
 
 log = logging.getLogger("gutcheck")
 
@@ -47,6 +55,8 @@ class DecideRequest(BaseModel):
     model: str | None = None
     policy: Thresholds | None = None
     packs: list[str] = []
+    # scopes feedback-based calibration to one visitor; needs the Postgres store
+    session: str | None = Field(None, pattern=SESSION_PATTERN)
 
 
 class FeedbackItem(BaseModel):
@@ -70,12 +80,14 @@ class FeedbackRequest(BaseModel):
     answers: dict[str, FeedbackItem] = Field(min_length=1)
     source: str | None = None
     note: str | None = None
+    session: str | None = Field(None, pattern=SESSION_PATTERN)
 
 
 class CalibrateRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
     min_samples: int | None = Field(None, ge=2)
+    session: str | None = Field(None, pattern=SESSION_PATTERN)
 
 
 class EngineStatus(BaseModel):
@@ -168,6 +180,8 @@ def _record(
     verdicts: dict[str, str] | None,
     latency_ms: float,
     checkpoints: dict[str, str],
+    logged: dict[str, dict[str, Any]],
+    session: str | None,
 ) -> DecisionRecord:
     routing = result.get("routing") or {}
     return DecisionRecord(
@@ -177,10 +191,11 @@ def _record(
         routing_reason=routing.get("reason"),
         latency_ms=latency_ms,
         state=state,
+        session=session,
         answers=[
             AnswerRecord(
                 question_id=qid,
-                question=questions[qid],
+                question=logged[qid],
                 answer=a,
                 answer_probability=probabilities[qid],
                 verdict=verdicts[qid] if verdicts else None,
@@ -220,13 +235,15 @@ def create_app(
     learned: dict[str, float] = {}
     # one forward pass at a time; inference is blocking torch and must stay off the event loop
     pool: ThreadPoolExecutor | None = None
+    # per-session temperatures, cached briefly so a decision does not wait on the database
+    session_cache: dict[str, tuple[float, dict[str, float]]] = {}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         nonlocal store, pool
-        owns_store = store is None and bool(settings.store.path)
+        owns_store = store is None and bool(settings.store.path or settings.store.url)
         if owns_store:
-            store = DecisionStore(settings.store.path, settings.store.save_state)
+            store = open_store(settings.store)
         if store is not None:
             learned.update(store.temperatures())
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gutcheck-infer")
@@ -250,6 +267,11 @@ def create_app(
         ):
             raise HTTPException(401, "invalid or missing bearer token")
 
+    def loggable(qid: str, question: dict[str, Any]) -> dict[str, Any]:
+        if settings.store.redact_inline_questions and qid not in pack_questions:
+            return {"type": question.get("type")}
+        return question
+
     def metric_label(qid: str) -> str:
         return qid if qid in pack_questions else "inline"
 
@@ -261,6 +283,7 @@ def create_app(
         thresholds: dict[str, Thresholds] | None,
         temperatures: dict[str, float] | None = None,
         checkpoints: dict[str, str] | None = None,
+        session: str | None = None,
     ) -> Outcome:
         checkpoints = checkpoints or {}
         start = time.perf_counter()
@@ -313,6 +336,8 @@ def create_app(
                         verdicts,
                         latency_ms,
                         checkpoints,
+                        {qid: loggable(qid, q) for qid, q in questions.items()},
+                        session,
                     )
                 )
             except Exception:
@@ -370,12 +395,24 @@ def create_app(
         temperatures = _add_packs(
             packs, req.packs, req.policy, settings.policy, questions, thresholds, checkpoints
         )
+        scoped = await session_temperatures(req.session) if req.session else {}
+        calibrated_for_session: set[str] = set()
         for qid, q in questions.items():
-            t = learned.get(fingerprint(q, checkpoints.get(qid)))
-            if t is not None:
-                temperatures[qid] = t
+            key = fingerprint(q, checkpoints.get(qid))
+            if key in scoped:
+                temperatures[qid] = scoped[key]
+                calibrated_for_session.add(qid)
+            elif key in learned:
+                temperatures[qid] = learned[key]
         out = await run(
-            "decide", req.state, questions, req.model, thresholds, temperatures, checkpoints
+            "decide",
+            req.state,
+            questions,
+            req.model,
+            thresholds,
+            temperatures,
+            checkpoints,
+            req.session,
         )
         response.headers[TRACE_HEADER] = out.trace_id
         routing = out.result.get("routing")
@@ -385,6 +422,7 @@ def create_app(
                 "answer_probability": round(out.probabilities[qid], 4),
                 "verdict": out.verdicts[qid],
                 **({"model": out.checkpoints[qid]} if qid in out.checkpoints else {}),
+                **({"calibration": "session"} if qid in calibrated_for_session else {}),
             }
             for qid, a in out.result.get("answers", {}).items()
         }
@@ -402,12 +440,35 @@ def create_app(
             raise HTTPException(409, "the decision log is disabled (store.path is null)")
         return store
 
+    def require_sessions() -> DecisionStore:
+        db = require_store()
+        if not getattr(db, "supports_sessions", False):
+            raise HTTPException(409, "sessions need the Postgres store (store.url)")
+        return db
+
+    async def session_temperatures(session: str) -> dict[str, float]:
+        cached = session_cache.get(session)
+        if cached and time.monotonic() - cached[0] < SESSION_CACHE_SECONDS:
+            return cached[1]
+        db = require_sessions()
+        temps = await asyncio.get_running_loop().run_in_executor(None, db.temperatures, session)
+        if len(session_cache) > 2000:
+            session_cache.clear()
+        session_cache[session] = (time.monotonic(), temps)
+        return temps
+
     @app.post("/v1/feedback", dependencies=[Depends(require_key)])
     def feedback(req: FeedbackRequest) -> dict[str, Any]:
         """Record the true answers for a logged decision."""
         db = require_store()
+        if req.session is not None:
+            db = require_sessions()
         if not db.has_decision(req.trace_id):
             raise HTTPException(404, f"no decision with trace id {req.trace_id!r}")
+        if getattr(db, "supports_sessions", False):
+            owner = db.decision_session(req.trace_id)
+            if owner is not None and owner != req.session:
+                raise HTTPException(404, f"no decision with trace id {req.trace_id!r}")
         records, recorded = [], []
         for qid, item in req.answers.items():
             logged = db.answer(req.trace_id, qid)
@@ -437,10 +498,19 @@ def create_app(
     @app.post("/v1/calibrate", dependencies=[Depends(require_key)])
     def calibrate(req: CalibrateRequest | None = None) -> dict[str, Any]:
         """Refit temperatures from feedback and apply them to new decisions."""
-        db = require_store()
-        min_samples = (req and req.min_samples) or settings.calibration.min_samples
-        refits = recalibrate(db, min_samples)
-        learned.update({k: r.temperature for k, r in refits.items() if r.temperature})
+        session = req.session if req else None
+        db = require_sessions() if session else require_store()
+        default = (
+            settings.calibration.session_min_samples
+            if session
+            else settings.calibration.min_samples
+        )
+        min_samples = (req and req.min_samples) or default
+        refits = recalibrate(db, min_samples, session)
+        if session:
+            session_cache.pop(session, None)
+        else:
+            learned.update({k: r.temperature for k, r in refits.items() if r.temperature})
         described = db.questions()
         return {
             "min_samples": min_samples,
